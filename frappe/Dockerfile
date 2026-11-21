@@ -2,7 +2,7 @@ FROM docker.io/frappe/erpnext:v16.34.1@sha256:eee240a179ff494cb82ad067d853c8db3f
 
 USER root
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends supervisor \
+    && apt-get install -y --no-install-recommends supervisor redis-server \
     && rm -rf /var/lib/apt/lists/*
 
 USER frappe
@@ -24,12 +24,16 @@ RUN touch frappe_apps.txt \
     && bench build \
     && grep -Fq '"website.bundle.css"' sites/assets/assets.json \
     && rm -rf /home/frappe/frappe-bench/assets \
-    && cp -r /home/frappe/frappe-bench/sites/assets /home/frappe/frappe-bench/assets
+    && cp -r /home/frappe/frappe-bench/sites/assets /home/frappe/frappe-bench/assets \
+    && cat /proc/sys/kernel/random/uuid > /home/frappe/frappe-bench/.build-id
 
 USER root
 COPY entrypoint.sh /usr/local/bin/frappe-entrypoint
-COPY supervisord.conf /etc/supervisor/conf.d/frappe.conf
-RUN chmod 755 /usr/local/bin/frappe-entrypoint
+COPY render-supervisord.sh /usr/local/bin/render-supervisord
+RUN chmod 755 /usr/local/bin/frappe-entrypoint /usr/local/bin/render-supervisord
+
+# Caps glibc malloc arenas; threaded Python otherwise holds many mostly-empty arenas.
+ENV MALLOC_ARENA_MAX=2
 
 ENV PORT=8080
 EXPOSE 8080

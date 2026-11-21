@@ -19,7 +19,8 @@ Frappe's standard production topology shares the `sites` directory across nginx,
 
 - MariaDB 11.8.8 with durable storage
 - Redis queue/cache with durable storage
-- A comparatively high memory allocation; Frappe v16 is a substantial multi-process stack
+- About 400 MB of memory at idle with the default settings. Environment variables on each service tune process counts and caches; see the repository README.
+- Optional lite mode: set `DB_TYPE=sqlite` and remove the MariaDB and Redis services to run one service of about 300 MB that can sleep when idle
 
 ### Deployment Dependencies
 

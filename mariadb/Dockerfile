@@ -1,2 +1,4 @@
 FROM mariadb:11.8.8
-CMD ["mariadbd", "--character-set-server=utf8mb4", "--collation-server=utf8mb4_unicode_ci", "--skip-character-set-client-handshake"]
+COPY start.sh /usr/local/bin/start-frappe-mariadb
+RUN chmod 755 /usr/local/bin/start-frappe-mariadb
+ENTRYPOINT ["/usr/local/bin/start-frappe-mariadb"]
