@@ -11,10 +11,33 @@ DB_PORT="${DB_PORT:-3306}"
 BENCH="/home/frappe/frappe-bench"
 cd "$BENCH"
 
-# Single-site template: nginx defaults these to $host and 0.0.0.0; make loopback and site explicit.
+# Single-site template behind Railway's TLS proxy.
 export FRAPPE_SITE_NAME_HEADER="${FRAPPE_SITE_NAME_HEADER:-$SITE_NAME}"
 export BACKEND="${BACKEND:-127.0.0.1:8000}"
 export SOCKETIO="${SOCKETIO:-127.0.0.1:9000}"
+export NGINX_LISTEN_PORT="${NGINX_LISTEN_PORT:-${PORT:-8080}}"
+export TRUST_UPSTREAM_FORWARDED_PROTO="${TRUST_UPSTREAM_FORWARDED_PROTO:-on}"
+export FORWARDED_ALLOW_IPS="${FORWARDED_ALLOW_IPS:-127.0.0.1,::1}"
+
+# Lean resource defaults for Railway pay-per-MB/vCPU billing (all overridable via env vars).
+export MALLOC_ARENA_MAX="${MALLOC_ARENA_MAX:-2}"
+export GUNICORN_WORKERS="${GUNICORN_WORKERS:-1}"
+export GUNICORN_THREADS="${GUNICORN_THREADS:-4}"
+export GUNICORN_CMD_ARGS="${GUNICORN_CMD_ARGS:---max-requests 1000 --max-requests-jitter 100}"
+export SOCKETIO_MAX_OLD_SPACE_SIZE="${SOCKETIO_MAX_OLD_SPACE_SIZE:-128}"
+CLIENT_CACHE_MAX_BYTES="${CLIENT_CACHE_MAX_BYTES:-33554432}"
+
+# One prioritized worker (short -> default -> long) saves a full Python process; opt into a dedicated long worker.
+case "${ENABLE_LONG_WORKER:-false}" in
+  1|true|TRUE|yes|YES)
+    export WORKER_QUEUES="${WORKER_QUEUES:-short,default}"
+    export LONG_WORKER_AUTOSTART="true"
+    ;;
+  *)
+    export WORKER_QUEUES="${WORKER_QUEUES:-short,default,long}"
+    export LONG_WORKER_AUTOSTART="false"
+    ;;
+esac
 
 # Railway mounts fresh volumes as root:root; avoid recursing on every boot once owned by frappe.
 fix_volume_ownership() {
@@ -81,6 +104,7 @@ write_common_config() {
     REDIS_CACHE_URL="${REDIS_CACHE_URL:-}" \
     REDIS_QUEUE_URL="${REDIS_QUEUE_URL:-}" \
     SITE_NAME="$SITE_NAME" \
+    CLIENT_CACHE_MAX_BYTES="$CLIENT_CACHE_MAX_BYTES" \
     python3 - <<'PY'
 import json
 import os
@@ -115,12 +139,18 @@ config.update({
     "redis_queue": redis_queue,
     "redis_socketio": redis_queue,
     "socketio_port": 9000,
+    "default_site": os.environ["SITE_NAME"],
+    "client_cache_max_bytes": int(os.environ["CLIENT_CACHE_MAX_BYTES"]),
 })
-if Path("/usr/bin/chromium-headless-shell").exists():
-    config["chromium_path"] = "/usr/bin/chromium-headless-shell"
+
+for chromium in ("/usr/lib/chromium/chromium-headless-shell", "/usr/bin/chromium-headless-shell"):
+    if Path(chromium).exists():
+        config["chromium_path"] = chromium
+        break
 
 write_json_atomic(config_path, config)
-Path("sites/currentsite.txt").write_text(os.environ["SITE_NAME"] + "\n")
+# Remove deprecated currentsite.txt so Frappe v16 bench_helper does not warn.
+Path("sites/currentsite.txt").unlink(missing_ok=True)
 PY
 }
 
@@ -147,7 +177,8 @@ PY
 
 fix_volume_ownership sites
 fix_volume_ownership logs
-chown frappe:frappe sites/apps.txt sites/common_site_config.json sites/currentsite.txt 2>/dev/null || true
+fix_volume_ownership config
+chown frappe:frappe sites/apps.txt sites/common_site_config.json 2>/dev/null || true
 
 if [ ! -L sites/assets ] || [ "$(readlink sites/assets)" != "$BENCH/assets" ]; then
   rm -rf sites/assets

@@ -64,11 +64,19 @@ for raw in ${app_specs[@]+"${app_specs[@]}"}; do
   rm -f "$before_file"
 done
 
+# Base image already stores prebuilt assets at $BENCH/assets (sites/assets is removed).
+# Only rebuild when new apps were cloned; strip .git dirs afterwards to shrink the image.
 if [ "$needs_build" -eq 1 ]; then
+  rm -rf "$BENCH/sites/assets"
   bench build
+  rm -rf "$BENCH/assets"
+  mv "$BENCH/sites/assets" "$BENCH/assets"
+  find "$BENCH/apps" -mindepth 2 -maxdepth 2 -type d -name .git -exec rm -rf {} +
 fi
 
-grep -Fq '"website.bundle.css"' sites/assets/assets.json
+grep -Fq '"website.bundle.css"' "$BENCH/assets/assets.json"
+rm -rf "$BENCH/sites/assets"
+ln -s "$BENCH/assets" "$BENCH/sites/assets"
 
 # Snapshot ordered apps.txt (frappe first) outside sites/ so mounting a volume preserves it.
 python3 - <<'PY'
@@ -85,8 +93,3 @@ for app in sorted(apps):
         ordered.append(app)
 Path("apps.txt").write_text("\n".join(ordered) + "\n")
 PY
-
-# Move compiled assets outside sites/ so a mounted sites volume does not shadow them.
-rm -rf "$BENCH/assets"
-mv "$BENCH/sites/assets" "$BENCH/assets"
-ln -s "$BENCH/assets" "$BENCH/sites/assets"
