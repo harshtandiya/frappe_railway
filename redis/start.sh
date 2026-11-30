@@ -1,5 +1,28 @@
 #!/bin/sh
 set -eu
-mkdir -p /var/lib/redis/data
-chown -R redis:redis /var/lib/redis
-exec redis-server --dir /var/lib/redis/data --appendonly yes --maxmemory-policy allkeys-lru
+
+DATA_DIR="/var/lib/redis/data"
+mkdir -p "$DATA_DIR"
+find /var/lib/redis ! -user redis -exec chown redis:redis {} +
+
+# Default to noeviction because this instance serves both cache and RQ queues;
+# allkeys-lru would silently evict queued jobs and scheduler locks under pressure.
+MAXMEMORY_POLICY="${REDIS_MAXMEMORY_POLICY:-noeviction}"
+
+set -- redis-server \
+  --dir "$DATA_DIR" \
+  --appendonly yes \
+  --maxmemory-policy "$MAXMEMORY_POLICY"
+
+if [ -n "${REDIS_MAXMEMORY:-}" ]; then
+  set -- "$@" --maxmemory "$REDIS_MAXMEMORY"
+fi
+
+if [ -n "${REDIS_PASSWORD:-}" ]; then
+  set -- "$@" --requirepass "$REDIS_PASSWORD"
+else
+  # Private Railway network only; explicitly disable protected mode when unauthenticated.
+  set -- "$@" --protected-mode no
+fi
+
+exec su-exec redis "$@"
