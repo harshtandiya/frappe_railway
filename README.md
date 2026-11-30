@@ -8,37 +8,17 @@ Railway does not support sharing one volume across independent services. Frappe'
 
 ## Services
 
-- `frappe`: Frappe backend, nginx frontend, Socket.IO, short and long workers, scheduler (with fatal-exit supervision so Railway restarts unhealthy containers)
-- `mariadb`: persistent MariaDB 11.8.8 configured for Frappe (`utf8mb4`, `256M` packet limit)
-- `redis`: persistent Redis 8.2.8 running unprivileged with AOF enabled and `noeviction` so RQ jobs are never evicted (Frappe isolates cache on DB `0` and queues/Socket.IO on DB `1`)
+- `frappe`: Frappe backend (Gunicorn `gthread` with `--preload`), nginx (`1` worker), Socket.IO (capped V8 heap), prioritized RQ worker (`short,default,long` by default, optional dedicated `worker-long`), and scheduler — invoking `bench_helper` directly without idle `bench` wrapper processes, with fatal-exit supervision so Railway restarts unhealthy containers
+- `mariadb`: persistent MariaDB 11.8.8 tuned for Frappe (`utf8mb4`, `innodb_snapshot_isolation=OFF`, `128M` InnoDB buffer pool, trimmed Aria/MyISAM buffers, `performance_schema=OFF`, `256M` packet limit)
+- `redis`: persistent Redis 8.2.8 running unprivileged with AOF-only persistence (`save ""`), `16mb` AOF rewrite threshold, `hz 5`, and `noeviction` so RQ jobs are never evicted (Frappe isolates cache on DB `0` and queues/Socket.IO on DB `1`)
 
 The first deployment creates the `frontend` site as vanilla Frappe. Later deployments run `bench migrate` automatically.
 
-## Environment variables
+## Configuration & tuning
 
-### `frappe`
+Defaults are tuned to minimize Railway RAM and vCPU spend for solo and small-team deployments while keeping UI and background jobs responsive.
 
-| Variable | Required | Default | Description |
-| --- | --- | --- | --- |
-| `DB_HOST` | Yes | — | MariaDB host (e.g. `mariadb.railway.internal`) |
-| `DB_ROOT_PASSWORD` | Yes | — | MariaDB root password for initial site creation |
-| `REDIS_URL` | Yes | — | Redis URL (used for cache on DB `0` and queues on DB `1` unless a DB index is specified) |
-| `ADMIN_PASSWORD` | Yes | — | Initial `Administrator` password |
-| `SITE_NAME` | No | `frontend` | Site directory name |
-| `DB_PORT` | No | `3306` | MariaDB port |
-| `REDIS_CACHE_URL` | No | `${REDIS_URL}/0` | Override URL for Frappe cache |
-| `REDIS_QUEUE_URL` | No | `${REDIS_URL}/1` | Override URL for RQ queues and Socket.IO |
-| `HOST_NAME` | No | `https://$RAILWAY_PUBLIC_DOMAIN` | Public site URL used by background jobs and emails |
-| `FRAPPE_SITE_NAME_HEADER` | No | `$SITE_NAME` | Site header passed by nginx |
-| `FRAPPE_APPS` | No (build arg) | `""` | Comma-separated `<git-url>[@<branch>]` apps to bake into the image |
-
-### `redis`
-
-| Variable | Required | Default | Description |
-| --- | --- | --- | --- |
-| `REDIS_PASSWORD` | No | `""` | Enables Redis authentication (`requirepass`) when set |
-| `REDIS_MAXMEMORY` | No | `""` | Optional memory cap passed to `--maxmemory` |
-| `REDIS_MAXMEMORY_POLICY` | No | `noeviction` | Eviction policy (keep `noeviction` when sharing Redis with RQ queues) |
+See [CONFIGURATION.md](./CONFIGURATION.md) for the complete list of all toggleable and customizable settings across `frappe`, `mariadb`, and `redis` — including what each setting does, how changing it affects the app and cost, and scaling recipes.
 
 ## Installing apps
 

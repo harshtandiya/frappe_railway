@@ -8,6 +8,8 @@ This template pins the Frappe `v16` line through the `frappe/erpnext:v16.34.1` b
 
 Frappe's standard production topology shares the `sites` directory across nginx, Gunicorn, Socket.IO, workers, and scheduler. Railway does not share volumes across services, so this template supervises those processes in one application container where they safely share one persistent volume.
 
+Defaults are right-sized for Railway's pay-per-second RAM and vCPU billing — running a single multi-threaded Gunicorn worker with periodic recycling, one nginx worker, a prioritized background worker (`short,default,long`, with an opt-in dedicated `worker-long`), capped V8 and client caches, and trimmed MariaDB/Redis memory footprints — while staying easy to scale up through environment variables.
+
 ## Common Use Cases
 
 - Custom internal tools and business apps on the Frappe framework
@@ -17,9 +19,9 @@ Frappe's standard production topology shares the `sites` directory across nginx,
 
 ## Dependencies for Frappe Hosting
 
-- MariaDB 11.8.8 with durable storage
-- Redis queue/cache with durable storage
-- A comparatively high memory allocation; Frappe v16 is a substantial multi-process stack
+- MariaDB 11.8.8 with durable storage and Frappe-compatible settings (`utf8mb4`, `innodb_snapshot_isolation=OFF`)
+- Redis 8.2.8 with AOF persistence and DB isolation between cache (`0`) and queues (`1`)
+- Modest memory allocation out of the box (expandable via environment variables as concurrency or installed apps grow)
 
 ### Deployment Dependencies
 
@@ -29,7 +31,7 @@ Frappe's standard production topology shares the `sites` directory across nginx,
 
 ### Implementation Details
 
-Open the `frappe` domain and sign in as `Administrator` using the generated `ADMIN_PASSWORD` variable. The public service listens through nginx on port `8080`; `/api/method/ping` is used for health checks. MariaDB and Redis remain private. The Frappe `sites` volume and MariaDB volume receive scheduled backups.
+Open the `frappe` domain and sign in as `Administrator` using the generated `ADMIN_PASSWORD` variable. The public service listens through nginx on port `8080` (respecting Railway's `PORT` and `X-Forwarded-Proto: https`); `/api/method/ping` is used for health checks. MariaDB and Redis remain private. The Frappe `sites` volume and MariaDB volume receive scheduled backups.
 
 ### Why Deploy Frappe on Railway?
 
