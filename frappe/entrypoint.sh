@@ -8,34 +8,162 @@ set -euo pipefail
 
 SITE_NAME="${SITE_NAME:-frontend}"
 DB_PORT="${DB_PORT:-3306}"
-# Single-site template: nginx defaults this to $host, which won't match the site on Railway's domain.
-export FRAPPE_SITE_NAME_HEADER="${FRAPPE_SITE_NAME_HEADER:-$SITE_NAME}"
-BENCH=/home/frappe/frappe-bench
+BENCH="/home/frappe/frappe-bench"
 cd "$BENCH"
 
-mkdir -p sites logs
-chown -R frappe:frappe sites logs
-rm -rf sites/assets
-ln -s "$BENCH/assets" sites/assets
+# Single-site template: nginx defaults these to $host and 0.0.0.0; make loopback and site explicit.
+export FRAPPE_SITE_NAME_HEADER="${FRAPPE_SITE_NAME_HEADER:-$SITE_NAME}"
+export BACKEND="${BACKEND:-127.0.0.1:8000}"
+export SOCKETIO="${SOCKETIO:-127.0.0.1:9000}"
 
-wait-for-it -t 180 "$DB_HOST:$DB_PORT"
-redis_host="${REDIS_URL#*://}"
-redis_host="${redis_host%%/*}"
-wait-for-it -t 180 "$redis_host"
+# Railway mounts fresh volumes as root:root; avoid recursing on every boot once owned by frappe.
+fix_volume_ownership() {
+  local dir="$1"
+  local expected
+  expected="$(id -u frappe):$(id -g frappe)"
+  mkdir -p "$dir"
+  if [ "$(stat -c '%u:%g' "$dir")" != "$expected" ]; then
+    chown -R frappe:frappe "$dir"
+  fi
+}
 
-ls -1 apps > sites/apps.txt
-if [ ! -f sites/common_site_config.json ]; then
-  echo '{}' > sites/common_site_config.json
+wait_for_dependencies() {
+  DB_HOST="$DB_HOST" \
+  DB_PORT="$DB_PORT" \
+  REDIS_URL="$REDIS_URL" \
+  REDIS_CACHE_URL="${REDIS_CACHE_URL:-}" \
+  REDIS_QUEUE_URL="${REDIS_QUEUE_URL:-}" \
+  python3 - <<'PY'
+import os
+import socket
+import sys
+import time
+from urllib.parse import urlparse
+
+
+def wait_tcp(name: str, host: str, port: int, timeout: int = 180) -> None:
+    deadline = time.monotonic() + timeout
+    last_err = None
+    while time.monotonic() < deadline:
+        try:
+            with socket.create_connection((host, port), timeout=5):
+                return
+        except OSError as exc:
+            last_err = exc
+            time.sleep(1)
+    sys.stderr.write(f"Timed out waiting for {name} ({host}:{port}): {last_err}\n")
+    sys.exit(1)
+
+
+wait_tcp("mariadb", os.environ["DB_HOST"], int(os.environ["DB_PORT"]))
+
+seen = set()
+for key in ("REDIS_URL", "REDIS_CACHE_URL", "REDIS_QUEUE_URL"):
+    raw = os.environ.get(key, "").strip()
+    if not raw:
+        continue
+    parsed = urlparse(raw)
+    if not parsed.hostname:
+        sys.stderr.write(f"Invalid Redis URL in {key}\n")
+        sys.exit(1)
+    target = (parsed.hostname, parsed.port or 6379)
+    if target not in seen:
+        seen.add(target)
+        wait_tcp(key.lower(), target[0], target[1])
+PY
+}
+
+write_common_config() {
+  runuser -u frappe -- env \
+    DB_HOST="$DB_HOST" \
+    DB_PORT="$DB_PORT" \
+    REDIS_URL="$REDIS_URL" \
+    REDIS_CACHE_URL="${REDIS_CACHE_URL:-}" \
+    REDIS_QUEUE_URL="${REDIS_QUEUE_URL:-}" \
+    SITE_NAME="$SITE_NAME" \
+    python3 - <<'PY'
+import json
+import os
+from pathlib import Path
+from urllib.parse import urlparse, urlunparse
+
+
+def with_db(url: str, db: int) -> str:
+    parsed = urlparse(url)
+    # Respect an explicit DB index if the user configured one (e.g. redis://host:6379/2).
+    if parsed.path not in ("", "/"):
+        return url
+    return urlunparse(parsed._replace(path=f"/{db}"))
+
+
+def write_json_atomic(path: Path, data: dict) -> None:
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(json.dumps(data, indent=1) + "\n")
+    os.replace(tmp, path)
+
+
+redis_url = os.environ["REDIS_URL"]
+redis_cache = os.environ.get("REDIS_CACHE_URL") or with_db(redis_url, 0)
+redis_queue = os.environ.get("REDIS_QUEUE_URL") or with_db(redis_url, 1)
+
+config_path = Path("sites/common_site_config.json")
+config = json.loads(config_path.read_text()) if config_path.exists() and config_path.stat().st_size > 0 else {}
+config.update({
+    "db_host": os.environ["DB_HOST"],
+    "db_port": int(os.environ["DB_PORT"]),
+    "redis_cache": redis_cache,
+    "redis_queue": redis_queue,
+    "redis_socketio": redis_queue,
+    "socketio_port": 9000,
+})
+if Path("/usr/bin/chromium-headless-shell").exists():
+    config["chromium_path"] = "/usr/bin/chromium-headless-shell"
+
+write_json_atomic(config_path, config)
+Path("sites/currentsite.txt").write_text(os.environ["SITE_NAME"] + "\n")
+PY
+}
+
+sync_host_name() {
+  local effective_host_name="${HOST_NAME:-${RAILWAY_PUBLIC_DOMAIN:+https://$RAILWAY_PUBLIC_DOMAIN}}"
+  [ -n "$effective_host_name" ] || return 0
+
+  runuser -u frappe -- env \
+    SITE_CONFIG="sites/$SITE_NAME/site_config.json" \
+    EFFECTIVE_HOST_NAME="$effective_host_name" \
+    python3 - <<'PY'
+import json
+import os
+from pathlib import Path
+
+path = Path(os.environ["SITE_CONFIG"])
+config = json.loads(path.read_text())
+config["host_name"] = os.environ["EFFECTIVE_HOST_NAME"].rstrip("/")
+tmp = path.with_suffix(path.suffix + ".tmp")
+tmp.write_text(json.dumps(config, indent=1) + "\n")
+os.replace(tmp, path)
+PY
+}
+
+fix_volume_ownership sites
+fix_volume_ownership logs
+chown frappe:frappe sites/apps.txt sites/common_site_config.json sites/currentsite.txt 2>/dev/null || true
+
+if [ ! -L sites/assets ] || [ "$(readlink sites/assets)" != "$BENCH/assets" ]; then
+  rm -rf sites/assets
+  runuser -u frappe -- ln -s "$BENCH/assets" sites/assets
 fi
-chown frappe:frappe sites/apps.txt sites/common_site_config.json
 
-runuser -u frappe -- bench set-config -g db_host "$DB_HOST"
-runuser -u frappe -- bench set-config -gp db_port "$DB_PORT"
-runuser -u frappe -- bench set-config -g redis_cache "$REDIS_URL"
-runuser -u frappe -- bench set-config -g redis_queue "$REDIS_URL"
-runuser -u frappe -- bench set-config -g redis_socketio "$REDIS_URL"
-runuser -u frappe -- bench set-config -gp socketio_port 9000
-runuser -u frappe -- bench set-config -g chromium_path /usr/bin/chromium-headless-shell
+wait_for_dependencies
+
+# Preserve build-time apps.txt order (frappe first) instead of alphabetical directory listing.
+if [ -s "$BENCH/apps.txt" ]; then
+  runuser -u frappe -- cp "$BENCH/apps.txt" sites/apps.txt
+else
+  runuser -u frappe -- bash -c '{ echo frappe; ls -1 apps | grep -vxF frappe || true; } > sites/apps.txt'
+fi
+
+write_common_config
 
 if [ ! -f "sites/$SITE_NAME/site_config.json" ]; then
   runuser -u frappe -- bench new-site "$SITE_NAME" \
@@ -47,12 +175,35 @@ if [ ! -f "sites/$SITE_NAME/site_config.json" ]; then
 else
   runuser -u frappe -- bench --site "$SITE_NAME" migrate
 fi
-# install-app skips apps already on the site, so this is safe on every boot.
+
+sync_host_name
+
+# install-app skips apps already installed on the site.
 if [ -s frappe_apps.txt ]; then
-  runuser -u frappe -- bench --site "$SITE_NAME" install-app $(cat frappe_apps.txt)
+  mapfile -t apps < <(grep -v '^[[:space:]]*$' frappe_apps.txt || true)
+  if [ "${#apps[@]}" -gt 0 ]; then
+    runuser -u frappe -- bench --site "$SITE_NAME" install-app "${apps[@]}"
+  fi
 fi
 
 runuser -u frappe -- bench --site "$SITE_NAME" clear-cache
 runuser -u frappe -- bench --site "$SITE_NAME" clear-website-cache
-runuser -u frappe -- bench use "$SITE_NAME"
-exec /usr/bin/supervisord -c /etc/supervisor/supervisord.conf
+
+rm -f /tmp/supervisor-fatal
+/usr/bin/supervisord -c /etc/supervisor/supervisord.conf &
+sup_pid=$!
+
+stopping=0
+trap 'stopping=1; kill -TERM "$sup_pid" 2>/dev/null || true' TERM INT
+
+status=0
+wait "$sup_pid" || status=$?
+wait "$sup_pid" 2>/dev/null || true
+
+if [ -f /tmp/supervisor-fatal ]; then
+  exit 1
+fi
+if [ "$stopping" -eq 1 ]; then
+  exit 0
+fi
+exit "$status"
