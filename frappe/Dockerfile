@@ -1,6 +1,7 @@
 FROM docker.io/frappe/erpnext:v16.34.1@sha256:eee240a179ff494cb82ad067d853c8db3f87171d86324f4b326892654e342144
 
 USER root
+# hadolint ignore=DL3008
 RUN apt-get update \
     && apt-get install -y --no-install-recommends supervisor \
     && rm -rf /var/lib/apt/lists/* \
@@ -15,6 +16,8 @@ WORKDIR /home/frappe/frappe-bench
 ARG FRAPPE_APPS=""
 RUN FRAPPE_APPS="$FRAPPE_APPS" /tmp/build-apps.sh
 
+# Entrypoint fixes fresh Railway volume ownership and launches supervisord (which drops to frappe).
+# hadolint ignore=DL3002
 USER root
 RUN rm -f /tmp/build-apps.sh
 COPY --chmod=755 entrypoint.sh /usr/local/bin/frappe-entrypoint
