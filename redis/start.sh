@@ -33,4 +33,4 @@ else
   set -- "$@" --protected-mode no
 fi
 
-exec su-exec redis "$@"
+exec setpriv --reuid=redis --regid=redis --clear-groups -- "$@"
