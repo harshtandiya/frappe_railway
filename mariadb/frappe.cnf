@@ -6,6 +6,10 @@ character-set-client-handshake = FALSE
 # Required for Frappe on MariaDB 11.8 (prevents Error 1020 write-conflict errors in background jobs).
 innodb_snapshot_isolation = OFF
 
+# The Railway volume is mounted at the datadir root, so its ext4 lost+found
+# directory would otherwise be scanned as a database and spam error logs.
+ignore_db_dirs = lost+found
+
 # Keep InnoDB responsive while cutting unused MyISAM/Aria/telemetry buffers to minimize Railway RAM spend.
 innodb_buffer_pool_size = 128M
 innodb_log_buffer_size = 8M
