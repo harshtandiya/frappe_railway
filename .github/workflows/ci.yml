@@ -81,7 +81,7 @@ jobs:
         uses: docker/setup-buildx-action@v3
 
       - name: Build MariaDB image
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7
         with:
           context: ./mariadb
           load: true
@@ -90,7 +90,7 @@ jobs:
           cache-to: type=gha,mode=max,scope=mariadb
 
       - name: Build Redis image
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7
         with:
           context: ./redis
           load: true
@@ -99,7 +99,7 @@ jobs:
           cache-to: type=gha,mode=max,scope=redis
 
       - name: Build Frappe image
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7
         with:
           context: ./frappe
           load: true
