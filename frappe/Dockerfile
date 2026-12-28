@@ -1,4 +1,4 @@
-FROM docker.io/frappe/erpnext:v16.34.1@sha256:eee240a179ff494cb82ad067d853c8db3f87171d86324f4b326892654e342144
+FROM docker.io/frappe/erpnext:v16.64.0@sha256:0a2c23f35b509d1c98acaeb55471f2c8735e24f2d5583e3020725f77a7255f76
 
 USER root
 # hadolint ignore=DL3008
